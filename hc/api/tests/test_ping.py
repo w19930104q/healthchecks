@@ -42,7 +42,7 @@ class PingTestCase(BaseTestCase):
         self.assertEqual(ping.created, self.check.last_ping)
         self.assertIsNone(ping.exitstatus)
 
-    def test_it_changes_status_of_paused_check(self) -> None:
+    def test_it_does_not_change_status_of_paused_check(self) -> None:
         self.check.status = "paused"
         self.check.save()
 
@@ -50,7 +50,11 @@ class PingTestCase(BaseTestCase):
         self.assertEqual(r.status_code, 200)
 
         self.check.refresh_from_db()
-        self.assertEqual(self.check.status, "up")
+        self.assertEqual(self.check.status, "paused")
+        self.assertEqual(self.check.n_pings, 1)
+
+        ping = Ping.objects.get()
+        self.assertEqual(ping.kind, "ign")
 
     def test_it_clears_last_start(self) -> None:
         self.check.last_start = now()
@@ -337,9 +341,8 @@ class PingTestCase(BaseTestCase):
         assert ping.body_raw
         self.assertEqual(len(ping.body_raw), 20000)
 
-    def test_it_handles_manual_resume_flag(self) -> None:
+    def test_it_ignores_pings_when_paused(self) -> None:
         self.check.status = "paused"
-        self.check.manual_resume = True
         self.check.save()
 
         r = self.client.get(self.url)
@@ -488,10 +491,9 @@ class PingTestCase(BaseTestCase):
         ping = Ping.objects.get()
         self.assertEqual(ping.kind, "start")
 
-    def test_manual_resume_takes_precedence_over_keywords(self) -> None:
+    def test_paused_takes_precedence_over_keywords(self) -> None:
         self.check.filter_http_body = True
         self.check.success_kw = "SUCCESS"
-        self.check.manual_resume = True
         self.check.status = "paused"
         self.check.save()
 
