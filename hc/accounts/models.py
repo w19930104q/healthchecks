@@ -246,13 +246,20 @@ class Profile(models.Model):
 
         if not nag:
             # For monthly/weekly/daily reports, calculate the downtimes,
-            # throw away the current period, keep two previous periods
+            # throw away the current period, keep two previous periods.
+            # Use self.next_report_date (the date that triggered this report)
+            # as the reference point for boundary calculations. This ensures
+            # correct month/week/day selection even when the report fires
+            # before the period boundary in the user's timezone (e.g. a monthly
+            # report sent at 00:00 UTC+8 when the user's timezone is still on
+            # the last day of the previous month).
+            reference = self.next_report_date
             if self.reports == "monthly":
-                boundaries = month_boundaries(3, self.tz)
+                boundaries = month_boundaries(3, self.tz, reference)
             elif self.reports == "weekly":
-                boundaries = week_boundaries(3, self.tz)
+                boundaries = week_boundaries(3, self.tz, reference)
             elif self.reports == "daily":
-                boundaries = day_boundaries(3, self.tz)
+                boundaries = day_boundaries(3, self.tz, reference)
             else:
                 assert 0, f"Unexpected Profile.reports value: {self.reports}"
 

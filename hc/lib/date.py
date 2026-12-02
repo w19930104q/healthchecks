@@ -100,13 +100,19 @@ def format_duration_for_sentence(duration: timedelta) -> str:
     return f"{secs} second{pluralize(secs)}"
 
 
-def month_boundaries(months: int, tzstr: str) -> list[datetime]:
-    """Return month start times in descending order starting from the current month."""
+def month_boundaries(months: int, tzstr: str, now_value: datetime | None = None) -> list[datetime]:
+    """Return month start times in descending order starting from the current month.
+
+    `now_value` is an optional timezone-aware datetime to use instead of `now()`.
+    When generating reports, pass the triggering `next_report_date` so the
+    correct month is used regardless of whether `now()` has crossed the month
+    boundary in the user's timezone.
+    """
     tz = ZoneInfo(tzstr)
     result: list[datetime] = []
 
-    now_value = now().astimezone(tz)
-    y, m = now_value.year, now_value.month
+    ref = (now_value or now()).astimezone(tz)
+    y, m = ref.year, ref.month
     for x in range(months):
         result.append(datetime(y, m, 1, tzinfo=tz))
 
@@ -118,12 +124,16 @@ def month_boundaries(months: int, tzstr: str) -> list[datetime]:
     return result
 
 
-def week_boundaries(weeks: int, tzstr: str) -> list[datetime]:
-    """Return week start times in descending order starting from the current week."""
+def week_boundaries(weeks: int, tzstr: str, now_value: datetime | None = None) -> list[datetime]:
+    """Return week start times in descending order starting from the current week.
+
+    `now_value` is an optional timezone-aware datetime to use instead of `now()`.
+    """
     tz = ZoneInfo(tzstr)
     result: list[datetime] = []
 
-    today = now().astimezone(tz).date()
+    ref = (now_value or now()).astimezone(tz)
+    today = ref.date()
     needle = today - timedelta(days=today.weekday())
     for x in range(weeks):
         result.append(datetime(needle.year, needle.month, needle.day, tzinfo=tz))
@@ -132,12 +142,16 @@ def week_boundaries(weeks: int, tzstr: str) -> list[datetime]:
     return result
 
 
-def day_boundaries(days: int, tzstr: str) -> list[datetime]:
-    """Return day start times in descending order starting from today."""
+def day_boundaries(days: int, tzstr: str, now_value: datetime | None = None) -> list[datetime]:
+    """Return day start times in descending order starting from today.
+
+    `now_value` is an optional timezone-aware datetime to use instead of `now()`.
+    """
     tz = ZoneInfo(tzstr)
     result: list[datetime] = []
 
-    needle = now().astimezone(tz).date()
+    ref = (now_value or now()).astimezone(tz)
+    needle = ref.date()
     for x in range(days):
         result.append(datetime(needle.year, needle.month, needle.day, tzinfo=tz))
         needle -= timedelta(days=1)

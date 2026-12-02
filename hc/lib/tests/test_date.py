@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from datetime import timedelta as td
 from unittest import TestCase
 
@@ -98,6 +99,43 @@ class MonthBoundaryTestCase(TestCase):
         self.assertEqual(result[1].isoformat(), "2019-12-01T00:00:00+02:00")
         self.assertEqual(result[2].isoformat(), "2019-11-01T00:00:00+02:00")
 
+    def test_now_value_overrides_current_time(self) -> None:
+        # Even though CURRENT_TIME is Jan 15, pass a ref in March
+        ref = datetime(2020, 3, 10, tzinfo=timezone.utc)
+        result = month_boundaries(3, "UTC", now_value=ref)
+        self.assertEqual(result[0].isoformat(), "2020-03-01T00:00:00+00:00")
+        self.assertEqual(result[1].isoformat(), "2020-02-01T00:00:00+00:00")
+        self.assertEqual(result[2].isoformat(), "2020-01-01T00:00:00+00:00")
+
+    def test_now_value_cross_month_boundary(self) -> None:
+        # Simulate a report firing on Dec 1 00:00 UTC+8 (= Nov 30 16:00 UTC).
+        # In London (GMT), it's still Nov 30, but the report is for November.
+        # Pass next_report_date = Dec 1 09:00 London to get correct boundaries.
+        ref = datetime(2020, 12, 1, 9, 0, tzinfo=ZoneInfo("Europe/London"))
+        result = month_boundaries(3, "Europe/London", now_value=ref)
+        # Should start from December, not November
+        self.assertEqual(result[0].isoformat(), "2020-12-01T00:00:00+00:00")
+        self.assertEqual(result[1].isoformat(), "2020-11-01T00:00:00+00:00")
+        self.assertEqual(result[2].isoformat(), "2020-10-01T00:00:00+00:00")
+
+    def test_now_value_dst_spring_forward(self) -> None:
+        # DST spring forward: last Sunday of March. On Apr 1, London is BST (UTC+1).
+        # Report for March fires Apr 1 09:00 BST.
+        ref = datetime(2020, 4, 1, 9, 0, tzinfo=ZoneInfo("Europe/London"))
+        result = month_boundaries(3, "Europe/London", now_value=ref)
+        self.assertEqual(result[0].isoformat(), "2020-04-01T00:00:00+01:00")
+        self.assertEqual(result[1].isoformat(), "2020-03-01T00:00:00+00:00")
+        self.assertEqual(result[2].isoformat(), "2020-02-01T00:00:00+00:00")
+
+    def test_now_value_dst_fall_back(self) -> None:
+        # DST fall back: last Sunday of October. On Nov 1, London is GMT (UTC+0).
+        # Report for October fires Nov 1 09:00 GMT.
+        ref = datetime(2020, 11, 1, 9, 0, tzinfo=ZoneInfo("Europe/London"))
+        result = month_boundaries(3, "Europe/London", now_value=ref)
+        self.assertEqual(result[0].isoformat(), "2020-11-01T00:00:00+00:00")
+        self.assertEqual(result[1].isoformat(), "2020-10-01T00:00:00+01:00")
+        self.assertEqual(result[2].isoformat(), "2020-09-01T00:00:00+01:00")
+
 
 @time_machine.travel(CURRENT_TIME)
 class WeekBoundaryTestCase(TestCase):
@@ -113,6 +151,13 @@ class WeekBoundaryTestCase(TestCase):
         self.assertEqual(result[1].isoformat(), "2020-01-06T00:00:00+02:00")
         self.assertEqual(result[2].isoformat(), "2019-12-30T00:00:00+02:00")
 
+    def test_now_value_overrides_current_time(self) -> None:
+        ref = datetime(2020, 3, 10, tzinfo=timezone.utc)
+        result = week_boundaries(3, "UTC", now_value=ref)
+        self.assertEqual(result[0].isoformat(), "2020-03-09T00:00:00+00:00")
+        self.assertEqual(result[1].isoformat(), "2020-03-02T00:00:00+00:00")
+        self.assertEqual(result[2].isoformat(), "2020-02-24T00:00:00+00:00")
+
 
 @time_machine.travel(CURRENT_TIME)
 class DayBoundaryTestCase(TestCase):
@@ -127,6 +172,13 @@ class DayBoundaryTestCase(TestCase):
         self.assertEqual(result[0].isoformat(), "2020-01-15T00:00:00+02:00")
         self.assertEqual(result[1].isoformat(), "2020-01-14T00:00:00+02:00")
         self.assertEqual(result[2].isoformat(), "2020-01-13T00:00:00+02:00")
+
+    def test_now_value_overrides_current_time(self) -> None:
+        ref = datetime(2020, 3, 10, tzinfo=timezone.utc)
+        result = day_boundaries(3, "UTC", now_value=ref)
+        self.assertEqual(result[0].isoformat(), "2020-03-10T00:00:00+00:00")
+        self.assertEqual(result[1].isoformat(), "2020-03-09T00:00:00+00:00")
+        self.assertEqual(result[2].isoformat(), "2020-03-08T00:00:00+00:00")
 
 
 class SecondsInMonthTestCase(TestCase):
