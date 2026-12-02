@@ -251,7 +251,7 @@ class PingTestCase(BaseTestCase):
         assert self.check.last_duration
         self.assertTrue(self.check.last_duration.total_seconds() >= 10)
 
-    def test_it_does_not_update_last_ping_on_rid_mismatch(self) -> None:
+    def test_it_clears_last_start_on_rid_mismatch(self) -> None:
         t = now() - td(seconds=10)
         self.check.last_start = t
         self.check.last_start_rid = uuid4()
@@ -260,9 +260,9 @@ class PingTestCase(BaseTestCase):
         r = self.client.get(self.url + f"?rid={uuid4()}")
         self.assertEqual(r.status_code, 200)
 
+        # last_start should be cleared (not left stale)
         self.check.refresh_from_db()
-        # last_start should still be the same
-        self.assertEqual(self.check.last_start, t)
+        self.assertIsNone(self.check.last_start)
         # last_duration should be not set
         self.assertIsNone(self.check.last_duration)
 

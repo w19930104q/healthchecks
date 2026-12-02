@@ -526,10 +526,10 @@ class Check(models.Model):
                         # rid matches: calculate last_duration, clear last_start
                         self.last_duration = self.last_ping - self.last_start
                         self.last_start = None
-                    elif action == "fail" or rid is None:
+                    elif action in ("fail", "success") or rid is None:
                         # clear last_start (exit the "running" state) on:
-                        # - "success" event with no rid
-                        # - "fail" event, regardless of rid mismatch
+                        # - any "success" event (with or without rid, matching or not)
+                        # - any "fail" event (regardless of rid mismatch)
                         self.last_start = None
 
                 new_status = "down" if action == "fail" else "up"
