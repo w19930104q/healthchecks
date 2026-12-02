@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from datetime import timedelta as td
 from urllib.parse import quote_plus
 
+from django.conf import settings
+from django.core.signing import base64_hmac
 from django.core import mail
 from django.utils.timezone import now
 
 from hc.accounts.models import Member
 from hc.api.models import Check
+from hc.lib.badges import get_badge_url
 from hc.test import BaseTestCase
 
 
@@ -184,3 +188,227 @@ class TransferProjectTestCase(BaseTestCase):
         # Alice, the previous owner, should now be a *regular* member
         m = Member.objects.get(user=self.alice, project=self.project)
         self.assertEqual(m.role, "w")
+
+    def _setup_transfer_scenario(self) -> None:
+        self.check = Check.objects.create(project=self.project, name="Test Check", tags="foo")
+        self.check.timeout = td(seconds=3600)
+        self.check.grace = td(seconds=900)
+        self.check.save()
+
+        self.charlies_membership = Member.objects.create(
+            user=self.charlie, project=self.project, role=Member.Role.READONLY
+        )
+
+        self.checks_url = f"/projects/{self.project.code}/checks/"
+        self.badges_url = f"/projects/{self.project.code}/badges/"
+
+    def _badge_sig(self, tag: str) -> str:
+        raw = base64_hmac(
+            str(self.project.badge_key), tag, settings.SECRET_KEY, algorithm="sha1"
+        )
+        return raw[:8]
+
+    def test_pre_transfer_old_owner_sees_overview_and_badge(self) -> None:
+        self._setup_transfer_scenario()
+        self.client.login(username="alice@example.org", password="password")
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, self.project.badge_key)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_pre_transfer_new_owner_to_be_sees_overview_and_badge(self) -> None:
+        self._setup_transfer_scenario()
+        self.client.login(username="bob@example.org", password="password")
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_readonly_member_sees_overview_and_badge_pre_transfer(self) -> None:
+        self._setup_transfer_scenario()
+        self.client.login(username="charlie@example.org", password="password")
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_transfer_request_state_between_initiate_and_accept(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.client.login(username="alice@example.org", password="password")
+        form = {"transfer_project": "1", "email": "bob@example.org"}
+        r = self.client.post(self.url, form)
+        self.assertContains(r, "Transfer initiated!")
+
+        self.bobs_membership.refresh_from_db()
+        self.assertIsNotNone(self.bobs_membership.transfer_request_date)
+
+        self.client.logout()
+        self.client.login(username="bob@example.org", password="password")
+        r = self.client.get(self.url)
+        self.assertContains(r, "would like to transfer")
+
+        self.client.logout()
+        self.client.login(username="charlie@example.org", password="password")
+        r = self.client.get(self.url)
+        self.assertNotContains(r, "would like to transfer")
+
+    def test_post_transfer_new_owner_sees_overview_and_badge(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        r = self.client.post(self.url, {"accept_transfer": "1"})
+        self.assertContains(r, "You are now the owner of this project!")
+
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.owner, self.bob)
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_post_transfer_old_owner_now_member_sees_overview_and_badge(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        self.client.logout()
+        self.client.login(username="alice@example.org", password="password")
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_post_transfer_readonly_member_sees_overview_and_badge(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        self.client.logout()
+        self.client.login(username="charlie@example.org", password="password")
+
+        r = self.client.get(self.checks_url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "Test Check")
+
+        r = self.client.get(self.badges_url)
+        self.assertEqual(r.status_code, 200)
+
+        sig = self._badge_sig("foo")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/foo.json"
+        doc = self.client.get(badge_url).json()
+        self.assertEqual(doc["status"], "up")
+
+    def test_post_transfer_master_badge_still_works(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        sig = self._badge_sig("*")
+        badge_url = f"/badge/{self.project.badge_key}/{sig}-2/*.json"
+        doc = self.client.get(badge_url).json()
+        self.assertIn("status", doc)
+
+    def test_post_transfer_project_owner_identity_is_correct(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.owner_id, self.bob.id)
+
+        self.client.logout()
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+        self.assertNotContains(r, "Transfer Ownership")
+
+    def test_post_transfer_transfer_request_date_is_cleared(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        self.bobs_membership.refresh_from_db()
+        self.assertIsNone(self.bobs_membership.transfer_request_date)
+
+        alice_membership = Member.objects.get(user=self.alice, project=self.project)
+        self.assertIsNone(alice_membership.transfer_request_date)
+
+    def test_post_transfer_old_owner_has_rw_not_owner(self) -> None:
+        self._setup_transfer_scenario()
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(self.url, {"accept_transfer": "1"})
+
+        self.project.refresh_from_db()
+        self.assertNotEqual(self.project.owner, self.alice)
+
+        m = Member.objects.get(user=self.alice, project=self.project)
+        self.assertEqual(m.role, Member.Role.REGULAR)
+        self.assertTrue(m.is_rw)

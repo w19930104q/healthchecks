@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from django.test.utils import override_settings
+from django.utils.timezone import now
 
+from hc.accounts.models import Member
 from hc.api.models import Check
 from hc.test import BaseTestCase
 
@@ -90,3 +92,56 @@ class BadgesTestCase(BaseTestCase):
         self.assertContains(r, "%3A%2F%2F")  # url-encoded "://"
         self.assertContains(r, "foo.shields")
         self.assertContains(r, "![foo]")
+
+    def test_post_transfer_badge_page_accessible_to_new_owner(self) -> None:
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(
+            f"/projects/{self.project.code}/settings/",
+            {"accept_transfer": "1"},
+        )
+
+        self.project.refresh_from_db()
+        self.assertEqual(self.project.owner, self.bob)
+
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, self.project.badge_key)
+
+    def test_post_transfer_badge_page_accessible_to_old_owner(self) -> None:
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(
+            f"/projects/{self.project.code}/settings/",
+            {"accept_transfer": "1"},
+        )
+
+        self.client.logout()
+        self.client.login(username="alice@example.org", password="password")
+
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+
+    def test_post_transfer_badge_page_accessible_to_readonly_member(self) -> None:
+        Member.objects.create(
+            user=self.charlie, project=self.project, role=Member.Role.READONLY
+        )
+
+        self.bobs_membership.transfer_request_date = now()
+        self.bobs_membership.save()
+
+        self.client.login(username="bob@example.org", password="password")
+        self.client.post(
+            f"/projects/{self.project.code}/settings/",
+            {"accept_transfer": "1"},
+        )
+
+        self.client.logout()
+        self.client.login(username="charlie@example.org", password="password")
+
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
