@@ -311,3 +311,69 @@ class PingDetailsTestCase(BaseTestCase):
         with patch("hc.api.models.get_object", Mock(side_effect=GetObjectError)):
             r = self.client.get(self.url)
         self.assertContains(r, "please check back later", status_code=200)
+
+    def test_body_with_angle_brackets_is_escaped(self) -> None:
+        body = b"<log>ERROR: something failed</log>"
+        Ping.objects.create(owner=self.check, n=1, body_raw=body)
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+
+        self.assertContains(r, "ERROR: something failed", status_code=200)
+        self.assertContains(r, "&lt;log&gt;")
+        self.assertContains(r, "&lt;/log&gt;")
+        self.assertNotContains(r, "<log>")
+        self.assertNotContains(r, "</log>")
+
+    def test_body_with_markup_shows_same_text_as_api(self) -> None:
+        body = b'<log level="ERROR">something</log>'
+        Ping.objects.create(owner=self.check, n=1, body_raw=body)
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+
+        self.assertContains(r, "something", status_code=200)
+        self.assertContains(r, "&lt;log level=&quot;ERROR&quot;&gt;")
+        self.assertContains(r, "&lt;/log&gt;")
+
+        body_url = f"/checks/{self.check.code}/pings/1/body/"
+        r2 = self.client.get(body_url)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.content, body)
+
+    def test_normal_text_body_consistent_with_api(self) -> None:
+        body = b"ERROR: connection timeout"
+        Ping.objects.create(owner=self.check, n=1, body_raw=body)
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(self.url)
+
+        self.assertContains(r, "ERROR: connection timeout", status_code=200)
+
+        body_url = f"/checks/{self.check.code}/pings/1/body/"
+        r2 = self.client.get(body_url)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.content, body)
+
+    def test_failure_replay_body_consistent(self) -> None:
+        body = b"<log>CRITICAL_ERROR</log>"
+        Ping.objects.create(owner=self.check, n=1, body_raw=body, kind="fail")
+
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.get(f"/checks/{self.check.code}/pings/1/")
+
+        self.assertContains(r, "CRITICAL_ERROR", status_code=200)
+        self.assertContains(r, "&lt;log&gt;")
+        self.assertContains(r, "&lt;/log&gt;")
+
+        body_url = f"/checks/{self.check.code}/pings/1/body/"
+        r2 = self.client.get(body_url)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.content, body)
+
+        ping_url = f"/{self.check.code}/fail"
+        r3 = self.client.post(ping_url, content_type="text/plain", data=body)
+        self.assertEqual(r3.status_code, 200)
+
+        r4 = self.client.get(f"/checks/{self.check.code}/pings/2/")
+        self.assertContains(r4, "CRITICAL_ERROR", status_code=200)

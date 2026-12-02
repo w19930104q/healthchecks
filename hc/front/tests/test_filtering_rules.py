@@ -103,3 +103,100 @@ class FilteringRulesTestCase(BaseTestCase):
         self.client.login(username="bob@example.org", password="password")
         r = self.client.post(self.url, payload)
         self.assertEqual(r.status_code, 403)
+
+    def test_keyword_match_with_angle_brackets_in_body(self) -> None:
+        self.check.filter_http_body = True
+        self.check.failure_kw = "ERROR"
+        self.check.save()
+
+        body = b"<log>ERROR: something failed</log>"
+        url = f"/{self.check.code}"
+        self.client.post(url, content_type="text/plain", data=body)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 1)
+
+    def test_keyword_match_markup_body_after_resave(self) -> None:
+        self.check.filter_http_body = True
+        self.check.failure_kw = "ERROR"
+        self.check.save()
+
+        body = b"<log level='ERROR'>something</log>"
+        url = f"/{self.check.code}"
+        self.client.post(url, content_type="text/plain", data=body)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 1)
+
+        payload = {
+            "filter_http_body": "on",
+            "failure_kw": "ERROR",
+        }
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.post(self.url, data=payload)
+        self.assertRedirects(r, self.redirect_url)
+
+        self.check.refresh_from_db()
+        self.assertTrue(self.check.filter_http_body)
+        self.assertEqual(self.check.failure_kw, "ERROR")
+
+        body2 = b"<log level='ERROR'>another failure</log>"
+        self.client.post(url, content_type="text/plain", data=body2)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 2)
+
+    def test_normal_text_keyword_consistent_after_resave(self) -> None:
+        self.check.filter_http_body = True
+        self.check.failure_kw = "TIMEOUT"
+        self.check.save()
+
+        body = b"Connection TIMEOUT on port 443"
+        url = f"/{self.check.code}"
+        self.client.post(url, content_type="text/plain", data=body)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 1)
+
+        payload = {
+            "filter_http_body": "on",
+            "failure_kw": "TIMEOUT",
+        }
+        self.client.login(username="alice@example.org", password="password")
+        r = self.client.post(self.url, data=payload)
+        self.assertRedirects(r, self.redirect_url)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.failure_kw, "TIMEOUT")
+
+        body2 = b"Another TIMEOUT occurred"
+        self.client.post(url, content_type="text/plain", data=body2)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 2)
+
+    def test_failure_replay_with_markup_body(self) -> None:
+        self.check.filter_http_body = True
+        self.check.failure_kw = "CRITICAL"
+        self.check.save()
+
+        body = b"<log>CRITICAL: disk full</log>"
+        url = f"/{self.check.code}/fail"
+        self.client.post(url, content_type="text/plain", data=body)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 1)
+
+        self.client.login(username="alice@example.org", password="password")
+
+        r = self.client.get(f"/checks/{self.check.code}/pings/1/")
+        self.assertContains(r, "CRITICAL: disk full", status_code=200)
+        self.assertContains(r, "&lt;log&gt;")
+
+        body_url = f"/checks/{self.check.code}/pings/1/body/"
+        r2 = self.client.get(body_url)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.content, body)
+
+        payload = {
+            "filter_http_body": "on",
+            "failure_kw": "CRITICAL",
+        }
+        r3 = self.client.post(self.url, data=payload)
+        self.assertRedirects(r3, self.redirect_url)
+
+        self.check.refresh_from_db()
+        self.assertEqual(self.check.failure_kw, "CRITICAL")
+
+        body2 = b"<log>CRITICAL: memory exhausted</log>"
+        r4 = self.client.post(url, content_type="text/plain", data=body2)
+        self.assertEqual(r4.status_code, 200)
+        self.assertEqual(Ping.objects.filter(owner=self.check, kind="fail").count(), 2)
